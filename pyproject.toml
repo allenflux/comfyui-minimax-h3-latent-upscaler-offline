@@ -1,0 +1,15 @@
+[project]
+name = "comfyui-minimax-h3-latent-upscaler-offline"
+description = "Offline-ready, memory-guarded repackaging of Comfyui_Minimax_h3_latent_Upscaler with zero startup pip/network side effects and preflight RAM/VRAM OOM guards."
+version = "1.0.1"
+license = { file = "LICENSE" }
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/allenflux/comfyui-minimax-h3-latent-upscaler-offline"
+Upstream = "https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler.git"
+
+[tool.comfy]
+PublisherId = "thirdparty"
+DisplayName = "Comfyui_Minimax_h3_latent_Upscaler (Offline)"
+Icon = ""
