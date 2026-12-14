@@ -1,4 +1,4 @@
-# Comfyui\_Minimax\_h3\_latent\_Upscaler · 接线图册
+# MiniMax H3 Latent Upscaler · 接线图册
 
 [返回节点索引](../README.md#catalog)
 
@@ -16,15 +16,7 @@
 
 工作流标识 `MMH3SpatialSplitParamsV10`　·　菜单 `latent/upscale/minimax`
 
-```mermaid
-flowchart LR
-    N["MMH3 Spatial Split Params"]
-    A["tile_width · INT<br/>tile_height · INT<br/>overlap_ratio · FLOAT<br/>fade_ratio · FLOAT<br/>另有 2 项"] -->|必填| N
-    N -->|输出| Z["spatial_split_param · H3_SPATIAL_PARAM_V10<br/>grid_preview · STRING"]
-    style N fill:#ede9fe,stroke:#8b5cf6,color:#4c1d95
-    style A fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
-    style Z fill:#ccfbf1,stroke:#0d9488,color:#134e4a
-```
+![MMH3 Spatial Split Params · 接线图](art/node-001.svg)
 
 | 方向 | 端口或参数 | 数据类型 | 说明或取值 |
 |:---|:---|:---|:---|
@@ -43,17 +35,7 @@ flowchart LR
 
 工作流标识 `MMH3SplitUpscale`　·　菜单 `latent/upscale/minimax`
 
-```mermaid
-flowchart LR
-    N["MMH3 Split Upscale"]
-    A["model · MODEL<br/>conditioning · CONDITIONING<br/>latent · LATENT<br/>noise · NOISE<br/>另有 5 项"] -->|必填| N
-    B["negative · CONDITIONING<br/>temporal_split_param · H3_TEMPORAL_PARAM_V10<br/>spatial_split_param · H3_SPATIAL_PARAM_V10"] -->|可选| N
-    N -->|输出| Z["latent · LATENT"]
-    style N fill:#ede9fe,stroke:#8b5cf6,color:#4c1d95
-    style A fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
-    style B fill:#fef3c7,stroke:#d97706,color:#78350f
-    style Z fill:#ccfbf1,stroke:#0d9488,color:#134e4a
-```
+![MMH3 Split Upscale · 接线图](art/node-002.svg)
 
 | 方向 | 端口或参数 | 数据类型 | 说明或取值 |
 |:---|:---|:---|:---|
@@ -77,15 +59,7 @@ flowchart LR
 
 工作流标识 `MMH3TemporalSplitParamsV10`　·　菜单 `latent/upscale/minimax`
 
-```mermaid
-flowchart LR
-    N["MMH3 Temporal Split Params"]
-    A["chunk_frames · INT<br/>temporal_overlap_frames · INT<br/>anchor_strength · FLOAT<br/>motion_anchor_frames · COMBO<br/>另有 1 项"] -->|必填| N
-    N -->|输出| Z["temporal_split_param · H3_TEMPORAL_PARAM_V10"]
-    style N fill:#ede9fe,stroke:#8b5cf6,color:#4c1d95
-    style A fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
-    style Z fill:#ccfbf1,stroke:#0d9488,color:#134e4a
-```
+![MMH3 Temporal Split Params · 接线图](art/node-003.svg)
 
 | 方向 | 端口或参数 | 数据类型 | 说明或取值 |
 |:---|:---|:---|:---|
@@ -102,15 +76,7 @@ flowchart LR
 
 工作流标识 `MinimaxH3LatentUpscalerNode2D`　·　菜单 `video/MinimaxH3`
 
-```mermaid
-flowchart LR
-    N["Minimax H3 Latent Upscaler (2D)"]
-    A["latent · LATENT<br/>model_name · COMBO<br/>scale · FLOAT<br/>device · COMBO<br/>另有 1 项"] -->|必填| N
-    N -->|输出| Z["LATENT"]
-    style N fill:#ede9fe,stroke:#8b5cf6,color:#4c1d95
-    style A fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
-    style Z fill:#ccfbf1,stroke:#0d9488,color:#134e4a
-```
+![Minimax H3 Latent Upscaler (2D) · 接线图](art/node-004.svg)
 
 | 方向 | 端口或参数 | 数据类型 | 说明或取值 |
 |:---|:---|:---|:---|
@@ -127,15 +93,7 @@ flowchart LR
 
 工作流标识 `MinimaxH3LatentUpscaler3D`　·　菜单 `video/MinimaxH3`
 
-```mermaid
-flowchart LR
-    N["Minimax H3 Latent Upscaler (3D)"]
-    A["latent · *<br/>model_name · COMBO<br/>mode · COMFY_DYNAMICCOMBO_V3<br/>align · INT<br/>另有 4 项"] -->|必填| N
-    N -->|输出| Z["latent · *"]
-    style N fill:#ede9fe,stroke:#8b5cf6,color:#4c1d95
-    style A fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
-    style Z fill:#ccfbf1,stroke:#0d9488,color:#134e4a
-```
+![Minimax H3 Latent Upscaler (3D) · 接线图](art/node-005.svg)
 
 | 方向 | 端口或参数 | 数据类型 | 说明或取值 |
 |:---|:---|:---|:---|
