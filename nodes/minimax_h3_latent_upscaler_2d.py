@@ -682,15 +682,14 @@ class VideoLatentResizer(nn.Module):
 # ==========================================
 MODEL_CACHE = {}
 
-def get_models_dir():
-    return folder_paths.get_folder_paths(_LATENT_UPSCALE_FOLDER)[0]
-
 def scan_models():
     names = [
         name for name in folder_paths.get_filename_list(_LATENT_UPSCALE_FOLDER)
         if os.path.splitext(name)[1].lower() in (".pth", ".safetensors")
     ]
-    return names if names else [f"(place models in: {get_models_dir()})"]
+    # The empty choice is part of the exported schema. Keep it stable across
+    # workspaces, including isolated verification and container restarts.
+    return names or [f"(place models in: models/{_LATENT_UPSCALE_FOLDER})"]
 
 def _load_raw_sd(path):
     if path.endswith('.safetensors'):

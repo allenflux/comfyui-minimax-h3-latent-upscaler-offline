@@ -24,6 +24,17 @@ class Upscale(unittest.TestCase):
             cls.module = importlib.import_module(sub.__name__ + ".minimax_h3_latent_upscaler_2d")
         cls.node = cls.module.MinimaxH3LatentUpscalerNode2D
 
+    def test_empty_model_choice_is_workspace_independent(self):
+        paths = self.module.folder_paths
+        with patch.object(paths, "get_filename_list", return_value=[]):
+            for root in ("/tmp/workspace-a", "/tmp/workspace-b"):
+                with patch.object(paths, "get_folder_paths", return_value=[root]):
+                    self.assertEqual(self.module.scan_models(), [
+                        "(place models in: models/latent_upscale_models)"
+                    ])
+        with patch.object(paths, "get_filename_list", return_value=["real.pth", "notes.txt"]):
+            self.assertEqual(self.module.scan_models(), ["real.pth"])
+
     def test_schema(self):
         with patch.object(self.module, "scan_models", return_value=["demo.safetensors"]):
             schema = self.node.define_schema()
