@@ -30,7 +30,7 @@ class Upscale(unittest.TestCase):
         self.assertEqual(schema.node_id, "MinimaxH3LatentUpscalerNode2D")
         self.assertEqual([field.id for field in schema.inputs], [
             "latent", "model_name", "mode", "sharpness", "align",
-            "temporal_chunking", "force_unload", "device", "precision",
+            "temporal_chunking", "force_unload", "device", "precision", "scale",
         ])
         self.assertEqual(len(schema.outputs), 1)
 

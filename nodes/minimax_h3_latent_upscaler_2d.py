@@ -422,7 +422,8 @@ class LatentResizer(nn.Module):
                  dropout=0.1, attn=False, use_dual_scale=True, use_coord=True,
                  use_se=True, se_reduction=8, use_large_kernel=True, large_kernel_size=7,
                  large_kernel_every=3, use_post_refine=True, post_refine_layers=2,
-                 dual_embed_freq=16, embed_dim=128, learned_upsample_ks=None, tier_dim=0):
+                 dual_embed_freq=16, embed_dim=128, learned_upsample_ks=None, tier_dim=0,
+                 in_layout=None, out_layout=None):
         super().__init__()
         # 【对齐 v12】EMBED_DIM=128，必须由权重推断后传入，不能写死
         self.use_dual_scale = use_dual_scale
@@ -444,17 +445,25 @@ class LatentResizer(nn.Module):
         # 保证旧权重仍能被 load_state_dict 严格校验通过。
         self.learned_up = PSUpsampleBank(channels, learned_upsample_ks) if learned_upsample_ks else None
 
-        self.in_blocks = nn.ModuleList()
-        for b in range(in_blocks):
-            self.in_blocks.append(ResBlockEmb(channels, embed_dim, dropout, use_se=use_se, se_reduction=se_reduction))
-            if use_large_kernel and b % large_kernel_every == (large_kernel_every - 1):
-                self.in_blocks.append(LargeKernelBlock(channels, large_kernel_size))
+        def make_blocks(count, layout):
+            blocks = nn.ModuleList()
+            # None denotes a residual block. An integer is the depthwise kernel width.
+            if layout is None:
+                layout = []
+                for i in range(count):
+                    layout.append(None)
+                    if use_large_kernel and (i + 1) % large_kernel_every == 0:
+                        layout.append(large_kernel_size)
+            for kernel in layout:
+                if kernel is None:
+                    blocks.append(ResBlockEmb(channels, embed_dim, dropout,
+                                              use_se=use_se, se_reduction=se_reduction))
+                else:
+                    blocks.append(LargeKernelBlock(channels, kernel))
+            return blocks
 
-        self.out_blocks = nn.ModuleList()
-        for b in range(out_blocks):
-            self.out_blocks.append(ResBlockEmb(channels, embed_dim, dropout, use_se=use_se, se_reduction=se_reduction))
-            if use_large_kernel and b % large_kernel_every == (large_kernel_every - 1):
-                self.out_blocks.append(LargeKernelBlock(channels, large_kernel_size))
+        self.in_blocks = make_blocks(in_blocks, in_layout)
+        self.out_blocks = make_blocks(out_blocks, out_layout)
 
         self.post_up = PostUpsampleRefine(channels, post_refine_layers) if use_post_refine else None
         self.norm_out = normalization(channels)
@@ -485,7 +494,17 @@ class LatentResizer(nn.Module):
         return local_ensemble_upsample(x, size) if USE_LOCAL_ENSEMBLE else \
             _om.guarded_interpolate(x, size=size, mode="bilinear")
 
-    def forward(self, x, scale_h=None, scale_w=None, target_hw=None, tier=None):
+    def scale_embedding(self, scale_h, scale_w, tier, scale):
+        if self.use_dual_scale:
+            return self.embed(scale_h, scale_w, tier=tier)
+        # Legacy checkpoints encode the requested multiplier before rounding.
+        if scale is None:
+            scale = (scale_h + scale_w) / 2.0
+        return self.embed(self.embed[0].weight.new_tensor([[scale - 1.0]]))
+
+    def forward(self, x, scale_h=None, scale_w=None, target_hw=None, tier=None, scale=None):
+        if scale is not None and scale_h is None and scale_w is None:
+            scale_h = scale_w = scale
         if target_hw is not None:
             size = target_hw
         elif scale_h is not None and scale_w is not None:
@@ -499,11 +518,9 @@ class LatentResizer(nn.Module):
         if scale_h is None: scale_h = size[0] / x.shape[-2]
         if scale_w is None: scale_w = size[1] / x.shape[-1]
 
-        # 【对齐 v12】嵌入输入是原始倍率（不减 1）
+        emb = self.scale_embedding(scale_h, scale_w, tier, scale)
         if self.use_dual_scale:
-            emb = self.embed(scale_h, scale_w, tier=tier)
-        else:
-            emb = self.embed((scale_h + scale_w) / 2.0, (scale_h + scale_w) / 2.0)
+            emb = emb.expand(x.shape[0], -1)
 
         if self.use_coord:
             x = self.coord_conv(x)
@@ -511,7 +528,7 @@ class LatentResizer(nn.Module):
 
         for b in self.in_blocks:
             if isinstance(b, ResBlockEmb):
-                x = b(x, emb.expand(x.shape[0], -1))
+                x = b(x, emb)
             else:
                 x = b(x)
 
@@ -522,7 +539,7 @@ class LatentResizer(nn.Module):
 
         for b in self.out_blocks:
             if isinstance(b, ResBlockEmb):
-                x = b(x, emb.expand(x.shape[0], -1))
+                x = b(x, emb)
             else:
                 x = b(x)
 
@@ -567,7 +584,7 @@ class VideoLatentResizer(nn.Module):
         # 每次影响 ±(k//2) 帧 → v12（k=5、每 2 层插一次、12+12 层）总感受野 = 2*(6+6) = 24 帧。
         # 按 kernel 长度（5）给上下文会少 19 帧，块边界末段帧的邻居被当成 0 填充 → 接缝闪烁。
         if not self.temporal_blocks or not self.temporal_every:
-            return self._forward_full(x, size, tier=tier)
+            return self._forward_full(x, size, tier=tier, scale=scale)
         tk = 0
         for b in self.temporal_blocks:
             if isinstance(b, TemporalConv):
@@ -584,7 +601,7 @@ class VideoLatentResizer(nn.Module):
         chunk = max(1, int(chunk_frames)) if chunk_frames else CHUNK_FRAMES
 
         if not enable_chunking or T <= chunk or len(self.temporal_blocks) == 0:
-            return self._forward_full(x, size, tier=tier)
+            return self._forward_full(x, size, tier=tier, scale=scale)
 
         # Chunked inference：每块只负责输出 [seg_start, seg_end)，输入额外带 ±overlap 的**真实**帧。
         # 不补显式 0 帧：显式 0 帧经 GroupNorm/bias 后 ≠「不存在的帧」（conv 的隐式填充才是真 0 贡献），
@@ -600,7 +617,7 @@ class VideoLatentResizer(nn.Module):
             hi = min(T, seg_end + overlap)            # 右侧同理
 
             seg = x[:, :, lo:hi].contiguous()
-            seg_out = self._forward_full(seg, size, tier=tier)
+            seg_out = self._forward_full(seg, size, tier=tier, scale=scale)
 
             s0 = seg_start - lo                       # seg 内 s0 帧 = 视频第 seg_start 帧
             out_full[:, :, seg_start:seg_end] = seg_out[:, :, s0:s0 + (seg_end - seg_start)]
@@ -612,7 +629,7 @@ class VideoLatentResizer(nn.Module):
 
         return out_full
 
-    def _forward_full(self, x, size, tier=None):
+    def _forward_full(self, x, size, tier=None, scale=None):
         """与 v12 训练脚本 VideoLatentResizer.forward 逐行对齐（无全局残差支路）。"""
         B, C, T, H, W = x.shape
         x_flat = rearrange(x, "b c t h w -> (b t) c h w")
@@ -621,13 +638,10 @@ class VideoLatentResizer(nn.Module):
         scale_w = size[1] / W
 
         if len(self.temporal_blocks) == 0:
-            out = self.resizer(x_flat, scale_h=scale_h, scale_w=scale_w, target_hw=size, tier=tier)
+            out = self.resizer(x_flat, scale_h=scale_h, scale_w=scale_w, target_hw=size, tier=tier, scale=scale)
             return rearrange(out, "(b t) c h w -> b c t h w", b=B, t=T)
 
-        if self.resizer.use_dual_scale:
-            emb = self.resizer.embed(scale_h, scale_w, tier=tier)
-        else:
-            emb = self.resizer.embed((scale_h + scale_w) / 2.0, (scale_h + scale_w) / 2.0)
+        emb = self.resizer.scale_embedding(scale_h, scale_w, tier, scale)
 
         feat = self.resizer.coord_conv(x_flat) if self.resizer.use_coord else x_flat
         out = self.resizer.conv_in(feat)
@@ -738,27 +752,32 @@ def _detect_arch(sd):
             cfg["use_coord"] = False
             cfg["in_channels"] = conv_in_ch
 
-    # Count blocks
-    in_ids, out_ids = set(), set()
-    for k in sd.keys():
-        m = re.match(r'resizer\.in_blocks\.(\d+)\.', k)
-        if m: in_ids.add(int(m.group(1)))
-        m = re.match(r'resizer\.out_blocks\.(\d+)\.', k)
-        if m: out_ids.add(int(m.group(1)))
-    if in_ids: cfg["in_blocks"] = max(in_ids) + 1
-    if out_ids: cfg["out_blocks"] = max(out_ids) + 1
+    # ModuleList indices include both residual and large-kernel layers.
+    # Record exact positions independently for each stack, including asymmetric ones.
+    for side in ("in", "out"):
+        prefix = f"resizer.{side}_blocks."
+        indices = sorted({int(k[len(prefix):].split(".", 1)[0]) for k in sd if k.startswith(prefix)})
+        layout = []
+        for i in indices:
+            root = f"{prefix}{i}."
+            if i != len(layout):
+                raise ValueError(f"Non-contiguous checkpoint layers at {root}")
+            if root + "dw.weight" in sd:
+                layout.append(sd[root + "dw.weight"].shape[-1])
+            elif root + "in_layers.0.weight" in sd:
+                layout.append(None)
+            else:
+                raise ValueError(f"Unrecognized checkpoint layer at {root}")
+        cfg[side + "_layout"] = layout
+        cfg[side + "_blocks"] = layout.count(None)
 
-    # Detect SE Block
+    kernels = [k for k in cfg["in_layout"] + cfg["out_layout"] if k is not None]
+    cfg["use_large_kernel"] = bool(kernels)
+    if kernels:
+        cfg["large_kernel_size"] = kernels[0]
     cfg["use_se"] = any('.se.fc.' in k for k in sd)
-
-    # Detect Large Kernel
-    cfg["use_large_kernel"] = any('.dw.weight' in k and 'resizer.in_blocks' in k
-                                   and 'temporal' not in k for k in sd)
-    if cfg["use_large_kernel"]:
-        for k in sd.keys():
-            if '.dw.weight' in k and 'resizer.in_blocks' in k and 'temporal' not in k:
-                cfg["large_kernel_size"] = sd[k].shape[2]
-                break
+    if not any(k.startswith("temporal_blocks.") for k in sd):
+        cfg["temporal_every"] = 0
 
     # Detect Post Refine
     cfg["use_post_refine"] = any('resizer.post_up.refine.' in k for k in sd)
@@ -786,6 +805,8 @@ def _detect_arch(sd):
             cfg["dual_embed_freq"], cfg["tier_dim"] = 16, 32
         else:
             cfg["dual_embed_freq"], cfg["tier_dim"] = _in_dim // 4, 0
+    elif "resizer.embed.0.weight" in sd:
+        cfg["embed_dim"] = sd["resizer.embed.0.weight"].shape[0]
 
     # Detect MultiScale Temporal
     cfg["use_multiscale_temporal"] = any('temporal_blocks.0.branches.' in k for k in sd)
@@ -830,7 +851,7 @@ def load_model(name, device, precision):
         "use_dual_scale": cfg["use_dual_scale"], "use_coord": cfg["use_coord"],
         "use_se": cfg["use_se"], "se_reduction": cfg["se_reduction"],
         "use_large_kernel": cfg["use_large_kernel"], "large_kernel_size": cfg["large_kernel_size"],
-        "large_kernel_every": cfg["large_kernel_every"],
+        "in_layout": cfg["in_layout"], "out_layout": cfg["out_layout"],
         "use_post_refine": cfg["use_post_refine"], "post_refine_layers": cfg["post_refine_layers"],
         "dual_embed_freq": cfg["dual_embed_freq"],
         "embed_dim": cfg["embed_dim"],
@@ -922,7 +943,7 @@ class MinimaxH3LatentUpscalerNode2D(io.ComfyNode):
                 io.AnyType.Input("latent", tooltip="Input latent (image or video)."),
                 io.Combo.Input("model_name", options=scan_models(), tooltip="Minimax H3 upscale model."),
                 io.DynamicCombo.Input(
-                    "mode",
+                    "mode", optional=True,
                     tooltip="How the target size is computed.",
                     options=[
                         io.DynamicCombo.Option(UpscaleMode.SCALE_BY, [
@@ -937,18 +958,18 @@ class MinimaxH3LatentUpscalerNode2D(io.ComfyNode):
                         ])
                     ],
                 ),
-                io.Int.Input("sharpness", display_name="Sharpness",
+                io.Int.Input("sharpness", optional=True, display_name="Sharpness",
                              default=1, min=1, max=6, step=1,
                              tooltip="1 = most faithful to the reference (softest, lowest MSE); "
                                      "6 = sharpest (most detail, furthest from the exact target). "
                                      "Only models trained with tier conditioning respond. / "
                                      "1 = 最贴近原图（最柔和，MSE 最低）；6 = 最锐（细节最多，偏离精确目标最远）。"
                                      "只对带档位训练的权重生效，旧权重自动忽略。"),
-                io.Int.Input("align", default=32, min=1, max=512, step=1,
+                io.Int.Input("align", optional=True, default=32, min=1, max=512, step=1,
                              tooltip="Pixel-space alignment. 32 is strictly recommended."),
                 # 【2026-11-05】时间分块：选 on 时才出现「分块帧数」，选 off 时该参数消失
                 io.DynamicCombo.Input(
-                    "temporal_chunking",
+                    "temporal_chunking", optional=True,
                     display_name="Temporal Chunking",
                     tooltip="Chunked inference for long videos to save VRAM. "
                             "chunked = customise frames per chunk; single pass = one forward "
@@ -971,10 +992,12 @@ class MinimaxH3LatentUpscalerNode2D(io.ComfyNode):
                         io.DynamicCombo.Option("single pass", []),
                     ],
                 ),
-                io.Boolean.Input("force_unload", default=True,
+                io.Boolean.Input("force_unload", optional=True, default=True,
                                  tooltip="Unload model to CPU after inference to free VRAM for subsequent nodes."),
                 io.Combo.Input("device", options=["cuda", "rocm", "cpu"], default="cuda"),
                 io.Combo.Input("precision", options=["fp32", "fp16", "bf16"], default="fp16"),
+                io.Float.Input("scale", optional=True, min=1.0, max=4.0, force_input=True,
+                               tooltip="Legacy multiplier for prompts without a sizing mode."),
             ],
             outputs=[
                 io.AnyType.Output("latent", tooltip="Upscaled latent."),
@@ -982,10 +1005,15 @@ class MinimaxH3LatentUpscalerNode2D(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, latent: dict, model_name: str, mode: UpscaleConfig,
-                align: int, force_unload: bool,
-                device: str, precision: str,
-                sharpness: int = 1, temporal_chunking: dict = None) -> io.NodeOutput:
+    def execute(cls, latent: dict, model_name: str, mode: UpscaleConfig = None,
+                align: int = 32, force_unload: bool = True,
+                device: str = "cuda", precision: str = "fp16",
+                sharpness: int = 1, temporal_chunking: dict = None, scale: float = None) -> io.NodeOutput:
+        legacy = mode is None
+        if legacy:
+            if scale is None or not 1.0 <= scale <= 4.0:
+                raise ValueError("Choose a sizing mode or supply a legacy scale from 1 to 4")
+            mode = {"mode": UpscaleMode.SCALE_BY, "scale": scale}
         if model_name.startswith('('):
             raise ValueError("Please place model files into the latent_upscale_models directory")
 
@@ -1022,8 +1050,11 @@ class MinimaxH3LatentUpscalerNode2D(io.ComfyNode):
         else:
             raise ValueError(f"Unsupported mode: {selected_mode}")
 
+        if w_pixel_target == w_in * downsample and h_pixel_target == h_in * downsample:
+            return io.NodeOutput(latent)
+
         # 2. Pixel-space alignment
-        alignment = max(1, align)
+        alignment = downsample if legacy else max(1, align)
         w_pixel_aligned = round(w_pixel_target / alignment) * alignment
         h_pixel_aligned = round(h_pixel_target / alignment) * alignment
         w_pixel_final = round(w_pixel_aligned / downsample) * downsample
