@@ -46,6 +46,31 @@ class Upscale(unittest.TestCase):
             self.assertIs(self.resize(samples, {"mode": "scale by multiplier", "scale": 1}), samples)
             load.assert_not_called()
 
+    def test_alignment_cannot_shrink_an_upscale(self):
+        latent = {"samples": torch.zeros(1, 24, 36, 36)}
+        for mode in ({"mode": "scale by multiplier", "scale": 1.05},
+                     {"mode": "megapixels", "megapixels": 0.35}):
+            with self.subTest(mode=mode), patch.object(self.module, "load_model") as load:
+                with self.assertRaisesRegex(ValueError, "512x512.*576x576"):
+                    self.node.execute(latent, "demo.safetensors", mode, align=256, device="cpu")
+                load.assert_not_called()
+
+    def test_target_cannot_shrink_one_axis_while_enlarging_the_other(self):
+        samples = torch.zeros(1, 24, 2, 6, 8)
+        for width, height in ((224, 64), (64, 192)):
+            with self.subTest(width=width, height=height), patch.object(self.module, "load_model") as load:
+                with self.assertRaisesRegex(ValueError, "would shrink"):
+                    self.resize(samples, {"mode": "target dimensions", "width": width, "height": height})
+                load.assert_not_called()
+
+    def test_target_can_keep_one_axis_unchanged(self):
+        samples = torch.zeros(1, 24, 6, 8)
+        model = Mock(resizer=SimpleNamespace(tier_dim=0))
+        model.side_effect = lambda x, **kw: x.new_zeros(*x.shape[:3], *kw["target_hw"])
+        with patch.object(self.module, "load_model", return_value=model):
+            result = self.resize(samples, {"mode": "target dimensions", "width": 224, "height": 96})
+        self.assertEqual(result.shape, (1, 24, 6, 14))
+
     def test_dynamic_dimensions_and_chunk_controls(self):
         model = Mock(resizer=SimpleNamespace(tier_dim=2))
         model.side_effect = lambda x, **kw: x.new_zeros(*x.shape[:3], *kw["target_hw"])

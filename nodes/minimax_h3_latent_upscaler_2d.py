@@ -1062,8 +1062,12 @@ class MinimaxH3LatentUpscalerNode2D(io.ComfyNode):
         w_out = max(1, int(w_pixel_final // downsample))
         h_out = max(1, int(h_pixel_final // downsample))
 
-        if effective_scale < 1.0 and (w_out < w_in or h_out < h_in):
-            raise ValueError("This model only supports upscaling (effective scale >= 1.0).")
+        if w_out < w_in or h_out < h_in:
+            raise ValueError(
+                f"Aligned output {w_out * downsample}x{h_out * downsample} would shrink "
+                f"the {w_in * downsample}x{h_in * downsample} input. "
+                "Increase the target size or reduce the alignment."
+            )
 
         if w_out == w_in and h_out == h_in:
             return io.NodeOutput(latent)
